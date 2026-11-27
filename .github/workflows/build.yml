@@ -1,0 +1,107 @@
+name: Build ImmortalWrt Docker image
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: ImmortalWrt 版本（留空使用 config/version.env）
+        required: false
+  push:
+    branches: [master]
+    paths:
+      - config/**
+      - files/**
+      - packages/**
+      - scripts/**
+      - Dockerfile
+      - .github/workflows/build.yml
+
+env:
+  IMAGE: morphyhu/immortalwrt
+
+jobs:
+  build:
+    name: Build ${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          . config/version.env
+          v=${INPUT_VERSION:-$IMMORTALWRT_VERSION}
+          echo "VERSION=$v" >>"$GITHUB_ENV"
+          echo "version=$v" >>"$GITHUB_OUTPUT"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential clang flex bison g++ gawk gcc-multilib \
+            gettext git libncurses-dev libssl-dev python3-setuptools rsync swig unzip \
+            zlib1g-dev file wget zstd
+
+      - name: Cache SDK / ImageBuilder downloads
+        uses: actions/cache@v4
+        with:
+          path: .work/dl
+          key: dl-${{ env.VERSION }}-${{ matrix.arch }}
+
+      - name: Build third-party packages (SDK)
+        run: scripts/build-packages.sh ${{ matrix.arch }}
+
+      - name: Build rootfs (ImageBuilder)
+        run: scripts/build-rootfs.sh ${{ matrix.arch }}
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.arch }}
+          path: .work/logs/
+          if-no-files-found: ignore
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push ${{ env.IMAGE }}:${{ env.VERSION }}-${{ matrix.arch }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          provenance: false
+          push: true
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}-${{ matrix.arch }}
+
+  manifest:
+    name: Push multi-arch manifest
+    needs: build
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Create ${{ env.IMAGE }}:${{ env.VERSION }} and :latest
+        run: |
+          docker buildx imagetools create \
+            -t "$IMAGE:$VERSION" -t "$IMAGE:latest" \
+            "$IMAGE:$VERSION-amd64" "$IMAGE:$VERSION-arm64"
+          docker buildx imagetools inspect "$IMAGE:$VERSION"

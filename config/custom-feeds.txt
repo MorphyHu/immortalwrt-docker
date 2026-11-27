@@ -1,0 +1,8 @@
+# 官方 feed 里没有的第三方包：在 ImmortalWrt SDK 里编译成 ipk，再交给 ImageBuilder 安装。
+# 格式：<克隆目录名>  <git 仓库>  <分支或 tag>  <要编译并安装的包，逗号分隔>
+# 这些包生成的 luci-i18n-*-zh-cn 会自动一起安装。
+# 本仓库 packages/ 目录下的包（每个子目录一个包）也会一起编译安装，不用写在这里。
+
+luci-theme-7dollar        https://github.com/itsmaiGe/luci-theme-7dollar          main  luci-theme-7dollar
+luci-app-device-gateway   https://github.com/huladabang/luci-app-device-gateway   main  luci-app-device-gateway
+EasyTier                  https://github.com/EasyTier/luci-app-easytier           main  easytier,luci-app-easytier

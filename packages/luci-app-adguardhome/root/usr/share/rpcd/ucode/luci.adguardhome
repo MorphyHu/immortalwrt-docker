@@ -1,0 +1,1024 @@
+#!/usr/bin/ucode
+/*
+ * luci-app-adguardhome -- rpcd/ubus backend for the AdGuard Home LuCI app.
+ *
+ * Exposes the ubus object "luci.adguardhome".  Everything here runs as root
+ * (rpcd), so it only ever talks to the local AdGuard Home instance on
+ * 127.0.0.1 and to the local uci configuration.
+ */
+
+'use strict';
+
+import { readfile, writefile, popen, stat, unlink, lsdir } from 'fs';
+import { sha256 } from 'digest';
+import { cursor } from 'uci';
+
+const UCI_PKG     = 'adguardhome';
+const UCI_SEC     = 'config';
+const SERVICE     = '/etc/init.d/adguardhome';
+const BIN         = '/usr/bin/AdGuardHome';
+const DEFAULT_CONF = '/etc/adguardhome.yaml';
+const PKG_CONTROL = '/usr/lib/opkg/info/adguardhome.control';
+const BACKUP_KEEP = 8;
+
+/* ------------------------------------------------------------------ utils */
+
+function shq(s) {
+	return `'${replace(`${s}`, /'/g, "'\\''")}'`;
+}
+
+function read_text(path) {
+	try {
+		let d = readfile(path);
+		return d == null ? '' : d;
+	} catch (e) {
+		return '';
+	}
+}
+
+function run_cmd(cmd) {
+	try {
+		let fd = popen(cmd);
+		let out = fd.read('all') ?? '';
+		fd.close();
+		return out;
+	} catch (e) {
+		return '';
+	}
+}
+
+/* ------------------------------------------------------- secret handling */
+
+const SECRET_FILE = '/etc/adguardhome/api.key';
+
+function bin2hex(s) {
+	let out = '';
+
+	for (let i = 0; i < length(s); i++)
+		out += sprintf('%02x', ord(substr(s, i, 1)));
+
+	return out;
+}
+
+function hex2bin(h) {
+	let out = '';
+
+	for (let i = 0; i + 1 < length(h); i += 2)
+		out += chr(hex(substr(h, i, 2)));
+
+	return out;
+}
+
+/* HMAC-SHA256 built on top of the digest module (which has no hmac). */
+function hmac_sha256(key, msg) {
+	let k = key;
+
+	if (length(k) > 64)
+		k = hex2bin(sha256(k));
+
+	while (length(k) < 64)
+		k += '\x00';
+
+	let ipad = '', opad = '';
+
+	for (let i = 0; i < 64; i++) {
+		let c = ord(substr(k, i, 1));
+		ipad += chr((c ^ 0x36) & 0xff);
+		opad += chr((c ^ 0x5c) & 0xff);
+	}
+
+	return hex2bin(sha256(opad + hex2bin(sha256(ipad + msg))));
+}
+
+function rand_bytes(n) {
+	let raw = run_cmd(sprintf('head -c %d /dev/urandom 2>/dev/null', n));
+	return length(raw) === n ? raw : '';
+}
+
+function secret_key() {
+	let stored = trim(read_text(SECRET_FILE));
+
+	if (match(stored, /^[0-9a-f]{64}$/))
+		return hex2bin(stored);
+
+	let raw = rand_bytes(32);
+	if (raw === '')
+		return '';
+
+	system('mkdir -p /etc/adguardhome && chmod 700 /etc/adguardhome');
+
+	try {
+		writefile(SECRET_FILE, bin2hex(raw) + '\n');
+		system(sprintf('chmod 600 %s 2>/dev/null', shq(SECRET_FILE)));
+	} catch (e) {
+		return '';
+	}
+
+	return raw;
+}
+
+/* HMAC-SHA256 in counter mode as keystream, encrypt-then-MAC. */
+function crypt_xor(key, nonce, data) {
+	let out = '';
+	let ctr = 0;
+
+	for (let off = 0; off < length(data); off += 32) {
+		let block = hmac_sha256(key, nonce + sprintf('#%d', ctr++));
+		let chunk = substr(data, off, 32);
+		let x = '';
+
+		for (let i = 0; i < length(chunk); i++)
+			x += chr((ord(substr(chunk, i, 1)) ^ ord(substr(block, i, 1))) & 0xff);
+
+		out += x;
+	}
+
+	return out;
+}
+
+function encrypt_secret(plain) {
+	let key = secret_key();
+
+	if (key === '' || plain == null || plain === '')
+		return null;
+
+	let nonce = rand_bytes(12);
+	if (nonce === '')
+		return null;
+
+	let ct = crypt_xor(key, nonce, plain);
+	let tag = substr(hmac_sha256(key, 'mac' + nonce + ct), 0, 16);
+
+	return 'v1:' + b64enc(nonce + ct + tag);
+}
+
+function decrypt_secret(stored) {
+	if (match(stored, /^v1:/) == null)
+		return null;
+
+	let key = secret_key();
+	if (key === '')
+		return null;
+
+	let raw = b64dec(substr(stored, 3));
+	if (raw == null || length(raw) < 28)
+		return null;
+
+	let nonce = substr(raw, 0, 12);
+	let ct = substr(raw, 12, length(raw) - 28);
+	let tag = substr(raw, length(raw) - 16, 16);
+	let want = substr(hmac_sha256(key, 'mac' + nonce + ct), 0, 16);
+
+	return (tag === want) ? crypt_xor(key, nonce, ct) : null;
+}
+
+function uci_cursor() {
+	let c = cursor();
+	c.load(UCI_PKG);
+	return c;
+}
+
+function uciget(opt, def) {
+	let c = uci_cursor();
+	let v = c.get(UCI_PKG, UCI_SEC, opt);
+	return (v == null || v === '') ? def : v;
+}
+
+function uciset(opt, val) {
+	let c = uci_cursor();
+	if (val == null || val === '')
+		c.delete(UCI_PKG, UCI_SEC, opt);
+	else
+		c.set(UCI_PKG, UCI_SEC, opt, `${val}`);
+	c.commit(UCI_PKG);
+}
+
+function uciget_bool(opt) {
+	let v = `${uciget(opt, '0')}`;
+	return (v === '1' || v === 'true' || v === 'yes' || v === 'on');
+}
+
+function conf_path() {
+	return uciget('config', DEFAULT_CONF);
+}
+
+function work_dir() {
+	return uciget('workdir', '/var/lib/adguardhome');
+}
+
+function pid_path() {
+	return uciget('pidfile', '/run/adguardhome.pid');
+}
+
+function dir_of(path) {
+	let i = rindex(path, '/');
+	return i > 0 ? substr(path, 0, i) : '/';
+}
+
+function base_of(path) {
+	let i = rindex(path, '/');
+	return i >= 0 ? substr(path, i + 1) : path;
+}
+
+/* -------------------------------------------------------------- yaml bits */
+
+const RE_TOP     = /^([A-Za-z_][A-Za-z0-9_]*):/;
+const RE_KEYLINE = /^[ \t]+([A-Za-z_][A-Za-z0-9_]*):[ \t]*(.*?)[ \t]*$/;
+
+function unquote(v) {
+	v = trim(v ?? '');
+	if (length(v) >= 2 && (match(v, /^".*"$/) || match(v, /^'.*'$/)))
+		v = substr(v, 1, length(v) - 2);
+	return v;
+}
+
+/* Scan a tiny bit of the (flat) AdGuard Home YAML config. */
+function yaml_scan(text) {
+	let res = {};
+	let sect = '';
+	for (let line in split(text ?? '', '\n')) {
+		let m = match(line, RE_TOP);
+		if (m) {
+			sect = m[1];
+			if (!res[sect])
+				res[sect] = {};
+			continue;
+		}
+		if (sect === '')
+			continue;
+		let km = match(line, RE_KEYLINE);
+		if (km && res[sect][km[1]] == null)
+			res[sect][km[1]] = unquote(km[2]);
+	}
+	return res;
+}
+
+function yval(y, sect, key, def) {
+	let s = y[sect];
+	if (s == null || s[key] == null || s[key] === '')
+		return def;
+	return s[key];
+}
+
+function yaml_users(text) {
+	let out = [];
+	let sect = '';
+	for (let line in split(text ?? '', '\n')) {
+		let m = match(line, RE_TOP);
+		if (m) {
+			sect = m[1];
+			continue;
+		}
+		if (sect !== 'users')
+			continue;
+		let um = match(line, /^[ \t]+(-[ \t]+)?name:[ \t]*(.*?)[ \t]*$/);
+		if (um)
+			push(out, unquote(um[2]));
+	}
+	return out;
+}
+
+/* Replace (or insert) a scalar key inside a top level section. */
+function yaml_set_scalar(text, sect, key, value) {
+	let lines = split(text ?? '', '\n');
+	let out = [];
+	let in_sect = false;
+	let done = false;
+
+	for (let line in lines) {
+		let top = match(line, RE_TOP);
+		if (top) {
+			if (in_sect && !done) {
+				push(out, sprintf('  %s: %s', key, value));
+				done = true;
+			}
+			in_sect = (top[1] === sect);
+			push(out, line);
+			continue;
+		}
+		if (in_sect && !done) {
+			let km = match(line, regexp(sprintf('^([ \t]+)%s:[ \t]*(.*)$', key)));
+			if (km) {
+				push(out, sprintf('%s%s: %s', km[1], key, value));
+				done = true;
+				continue;
+			}
+		}
+		push(out, line);
+	}
+
+	if (in_sect && !done)
+		push(out, sprintf('  %s: %s', key, value));
+
+	return join('\n', out);
+}
+
+/* Rewrite (or create) the password of one entry in the users: block. */
+function yaml_set_user_password(text, user, hash) {
+	let lines = split(text ?? '', '\n');
+	let names = yaml_users(text);
+	let target = (index(names, user) >= 0) ? user : (names[0] ?? user);
+
+	if (target == null || target === '')
+		return null;
+
+	let out = [];
+	let state = 0;          /* 0 = before users:, 1 = inside, 2 = after */
+	let cur = null;
+	let wrote = false;
+
+	for (let line in lines) {
+		if (state === 2) {
+			push(out, line);
+			continue;
+		}
+
+		if (state === 0) {
+			let hm = match(line, /^users:[ \t]*(.*)$/);
+			if (hm == null) {
+				push(out, line);
+				continue;
+			}
+
+			let rest = trim(hm[1]);
+			push(out, 'users:');
+
+			if (rest === '[]') {
+				push(out, sprintf('  - name: %s', target));
+				push(out, sprintf('    password: %s', hash));
+				wrote = true;
+			}
+
+			state = 1;
+			continue;
+		}
+
+		/* state 1: inside the users: block */
+		if (match(line, /^[A-Za-z_]/)) {
+			if (!wrote && cur === target) {
+				push(out, sprintf('    password: %s', hash));
+				wrote = true;
+			}
+
+			state = 2;
+			push(out, line);
+			continue;
+		}
+
+		let nm = match(line, /^([ \t]+)-[ \t]+name:[ \t]*(.*?)[ \t]*$/);
+		if (nm) {
+			if (!wrote && cur === target) {
+				push(out, sprintf('    password: %s', hash));
+				wrote = true;
+			}
+
+			cur = unquote(nm[2]);
+			push(out, line);
+			continue;
+		}
+
+		if (cur === target && !wrote) {
+			let pm = match(line, /^([ \t]+)password:[ \t]*.*$/);
+			if (pm) {
+				push(out, sprintf('%spassword: %s', pm[1], hash));
+				wrote = true;
+				continue;
+			}
+		}
+
+		push(out, line);
+	}
+
+	if (state === 1 && !wrote && cur === target) {
+		push(out, sprintf('    password: %s', hash));
+		wrote = true;
+	}
+
+	if (!wrote) {
+		if (state === 0)
+			push(out, 'users:');
+
+		push(out, sprintf('  - name: %s', target));
+		push(out, sprintf('    password: %s', hash));
+	}
+
+	return join('\n', out);
+}
+
+function users_inline_unsupported(text) {
+	for (let line in split(text ?? '', '\n')) {
+		if (match(line, /^users:[ \t]*\S/) && match(line, /^users:[ \t]*\[\][ \t]*$/) == null)
+			return true;
+	}
+
+	return false;
+}
+
+function conf_info() {
+	let text = read_text(conf_path());
+	let y = yaml_scan(text);
+	let addr = yval(y, 'http', 'address', '0.0.0.0:3000');
+	let port = 3000;
+	let pm = match(addr, /:(\d+)$/);
+	if (pm)
+		port = +pm[1];
+	else if (match(addr, /^\d+$/))
+		port = +addr;
+
+	let users = yaml_users(text);
+
+	return {
+		text: text,
+		addr: addr,
+		port: port,
+		dns_port: +yval(y, 'dns', 'port', '53') || 53,
+		tls: (yval(y, 'tls', 'enabled', 'false') === 'true'),
+		force_https: (yval(y, 'tls', 'force_https', 'false') === 'true'),
+		user: users[0] ?? '',
+		protection: (yval(y, 'filtering', 'protection_enabled', 'true') === 'true')
+	};
+}
+
+/* ------------------------------------------------------------ service bits */
+
+function pid_alive(pid) {
+	if (!pid || pid <= 0)
+		return false;
+	if (stat(sprintf('/proc/%d', pid)) == null)
+		return false;
+	return match(read_text(sprintf('/proc/%d/comm', pid)), /AdGuardHome/) != null;
+}
+
+function find_pid() {
+	let p = trim(read_text(pid_path()));
+	if (match(p, /^\d+$/) && pid_alive(+p))
+		return +p;
+
+	let out = run_cmd(sprintf('pgrep -f %s 2>/dev/null', shq('^' + BIN)));
+	for (let l in split(out, '\n')) {
+		l = trim(l);
+		if (match(l, /^\d+$/) && pid_alive(+l))
+			return +l;
+	}
+	return 0;
+}
+
+function proc_uptime(pid) {
+	if (!pid)
+		return 0;
+	let s = read_text(sprintf('/proc/%d/stat', pid));
+	let rp = rindex(s, ')');
+	if (rp < 0)
+		return 0;
+	let f = split(trim(substr(s, rp + 1)), ' ');
+	let start = +f[19];
+	let up = +(split(trim(read_text('/proc/uptime')), ' ')[0] ?? 0);
+	let d = up - start / 100;
+	return d > 0 ? int(d) : 0;
+}
+
+function pkg_version() {
+	for (let line in split(read_text(PKG_CONTROL), '\n')) {
+		let m = match(line, /^Version:[ \t]*(.*)$/);
+		if (m)
+			return trim(m[1]);
+	}
+	return '';
+}
+
+function date_stamp() {
+	let t = localtime(time());
+	return sprintf('%04d%02d%02d-%02d%02d%02d',
+		t.year, t.mon, t.mday, t.hour, t.min, t.sec);
+}
+
+function service_action(action) {
+	if (index(['start', 'stop', 'restart', 'reload', 'enable', 'disable'], action) === -1)
+		return { ok: false, error: '不支持的操作: ' + action };
+
+	if (action === 'start' || action === 'enable')
+		uciset('enabled', '1');
+	else if (action === 'disable')
+		uciset('enabled', '0');
+
+	system(sprintf('%s %s', SERVICE, action));
+	return { ok: true };
+}
+
+/* ---------------------------------------------------------------- api auth */
+
+function api_user() {
+	let u = `${uciget('api_user', '')}`;
+	if (u === '')
+		u = conf_info().user;
+	return u;
+}
+
+function api_pass() {
+	let enc = `${uciget('api_pass_enc', '')}`;
+
+	if (enc !== '') {
+		let plain = decrypt_secret(enc);
+		return (plain == null) ? '' : plain;
+	}
+
+	/* legacy plaintext option, migrated on the next save */
+	return `${uciget('api_pass', '')}`;
+}
+
+/*
+ * Optional custom API endpoint.  By default the local instance is used
+ * (127.0.0.1:<web port from the yaml config>).  When "api_custom" is enabled
+ * the user supplied host/port is used instead; nothing changes while the
+ * flag is off.
+ */
+function api_endpoint() {
+	let custom = uciget_bool('api_custom');
+	let host = trim(`${uciget('api_host', '')}`);
+	let port = +`${uciget('api_port', '')}`;
+
+	if (!(port > 0 && port < 65536))
+		port = 0;
+
+	if (custom)
+		return { custom: true, host: (host === '' ? '127.0.0.1' : host), port: port };
+
+	/*
+	 * Default: connect to the address the web UI is bound to in the yaml
+	 * (AdGuard Home may listen on a single LAN address instead of
+	 * 0.0.0.0, in which case 127.0.0.1 would not work).
+	 */
+	let addr = conf_info().addr;
+	let m = match(addr, /^(.*):\d+$/);
+	let h = m ? m[1] : addr;
+
+	if (h === '' || h === '0.0.0.0' || h === '::' || h === '[::]' ||
+	    h === 'localhost' || match(h, /^\d+$/))
+		h = '127.0.0.1';
+
+	return { custom: false, host: h, port: 0 };
+}
+
+/*
+ * curl reads the credentials from a temporary 0600 config file instead of
+ * argv, so the admin password never shows up in the process list.
+ */
+function auth_config_file(user, pass) {
+	let name = sprintf('/tmp/.agh-curl.%d.%s', time(),
+		substr(bin2hex(run_cmd('head -c 4 /dev/urandom 2>/dev/null')), 0, 8));
+	let cred = sprintf('%s:%s', user, pass);
+
+	cred = replace(cred, /\\/g, '\\\\');
+	cred = replace(cred, /"/g, '\\"');
+	cred = replace(cred, /\n/g, '\\n');
+	cred = replace(cred, /\r/g, '\\r');
+	cred = replace(cred, /\t/g, '\\t');
+
+	try {
+		writefile(name, sprintf('user = "%s"\n', cred));
+		system(sprintf('chmod 600 %s 2>/dev/null', shq(name)));
+		return name;
+	} catch (e) {
+		return '';
+	}
+}
+
+function api_request(req) {
+	let path = `${req.args?.path ?? ''}`;
+	if (match(path, /^\/(control|install)\/[A-Za-z0-9_.\/-]*(\?[A-Za-z0-9_.=&%+~-]*)?$/) == null)
+		return { ok: false, error: '非法的 API 路径' };
+
+	let method = uc(`${req.args?.method ?? 'GET'}`);
+	if (index(['GET', 'POST', 'PUT', 'DELETE'], method) === -1)
+		method = 'GET';
+
+	let body = `${req.args?.body ?? ''}`;
+	if (length(body) > 1048576)
+		return { ok: false, error: '请求内容过大' };
+
+	let c = conf_info();
+	let ep = api_endpoint();
+	let scheme = (c.tls && c.force_https) ? 'https' : 'http';
+	let host = ep.host;
+	let port = ep.port > 0 ? ep.port : c.port;
+
+	if (match(host, /:/) && match(host, /^\[/) == null)
+		host = sprintf('[%s]', host);
+
+	let url = sprintf('%s://%s:%d%s', scheme, host, port, path);
+
+	let cmd = sprintf('/usr/bin/curl -sS -k --noproxy %s -m 25 -X %s', shq('*'), shq(method));
+	let pass = api_pass();
+	let authfile = '';
+
+	if (pass !== '') {
+		authfile = auth_config_file(api_user(), pass);
+		if (authfile !== '')
+			cmd += ' -K ' + shq(authfile);
+		else
+			cmd += ' -u ' + shq(sprintf('%s:%s', api_user(), pass));
+	}
+	if (method !== 'GET' && body !== '')
+		cmd += ' -H ' + shq('Content-Type: application/json') + ' --data-binary ' + shq(body);
+	/*
+	 * The HTTP status is appended with a unique marker instead of using
+	 * rindex(out, "\n"): ucode's rindex() returns -1 for a needle at
+	 * offset 0, which happens when the response body is empty.
+	 */
+	cmd += ' -w ' + shq('##HTTP##%{http_code}') + ' ' + shq(url) + ' 2>&1';
+
+	let out = run_cmd(cmd);
+
+	if (authfile !== '')
+		unlink(authfile);
+
+	let parts = split(out, '##HTTP##');
+	let code = 0;
+	let payload = out;
+
+	if (length(parts) > 1) {
+		code = +trim(parts[length(parts) - 1]) || 0;
+		payload = join('##HTTP##', slice(parts, 0, length(parts) - 1));
+	}
+
+	let data = null;
+	if (trim(payload) !== '') {
+		try {
+			data = json(payload);
+		} catch (e) {
+			data = null;
+		}
+	}
+
+	if (code >= 200 && code < 300)
+		return { ok: true, code: code, data: (data != null) ? data : payload };
+
+	let msg = '';
+	if (data != null && type(data) === 'object' && data.message)
+		msg = `${data.message}`;
+	else
+		msg = trim(payload);
+
+	if (code === 401 || code === 403)
+		msg = '认证失败，请在「设置」页填写 AdGuard Home 管理员的用户名和密码' + (msg !== '' ? '（' + msg + '）' : '');
+	else if (code === 0)
+		msg = '无法连接 AdGuard Home 接口' + (msg !== '' ? '：' + msg : '');
+
+	return { ok: false, code: code, error: msg };
+}
+
+/* ------------------------------------------------------------ config files */
+
+function check_conf_text(text) {
+	let tmp = sprintf('/tmp/.agh-check.%d.yaml', time());
+	let log = tmp + '.log';
+	try {
+		writefile(tmp, text);
+		let rc = system(sprintf('%s --check-config -c %s >%s 2>&1', BIN, shq(tmp), shq(log)));
+		let msg = read_text(log);
+		unlink(tmp);
+		unlink(log);
+		return { ok: (rc === 0), output: trim(msg) };
+	} catch (e) {
+		unlink(tmp);
+		unlink(log);
+		return { ok: false, output: '校验失败: ' + e };
+	}
+}
+
+function backup_re(path) {
+	let esc = replace(base_of(path), /[.]/g, '\\.');
+	return regexp(sprintf('^%s\\.bak-\\d{8}-\\d{6}$', esc));
+}
+
+function prune_backups(path) {
+	try {
+		let dir = dir_of(path);
+		let re = backup_re(path);
+		let items = [];
+
+		for (let n in (lsdir(dir) ?? []))
+			if (match(n, re))
+				push(items, n);
+
+		items = sort(items);
+		while (length(items) > BACKUP_KEEP)
+			unlink(sprintf('%s/%s', dir, shift(items)));
+	} catch (e) {
+		/* ignore */
+	}
+}
+
+function conf_write(content, restart) {
+	content = replace(`${content ?? ''}`, /\r\n?/g, '\n');
+	content = replace(content, /\n+$/, '\n');
+
+	if (trim(content) === '')
+		return { ok: false, error: '配置内容为空' };
+	if (match(content, /(^|\n)dns:[ \t]*(\n|$)/) == null)
+		return { ok: false, error: '这看起来不是 AdGuard Home 的配置文件（缺少 dns: 段）' };
+
+	let chk = check_conf_text(content);
+	if (!chk.ok)
+		return { ok: false, error: '配置校验未通过：\n' + chk.output };
+
+	let path = conf_path();
+	let bak = '';
+
+	if (stat(path) != null) {
+		bak = sprintf('%s.bak-%s', path, date_stamp());
+		try {
+			writefile(bak, read_text(path));
+			system(sprintf('chmod 600 %s 2>/dev/null', shq(bak)));
+		} catch (e) {
+			bak = '';
+		}
+		prune_backups(path);
+	}
+
+	try {
+		writefile(path, content);
+	} catch (e) {
+		return { ok: false, error: '写入配置失败: ' + e };
+	}
+	system(sprintf('chmod 600 %s 2>/dev/null', shq(path)));
+
+	if (restart) {
+		/*
+		 * The init script refuses to start while uci 'enabled' is 0, so
+		 * switch it on first when the user asked us to (re)start.
+		 */
+		if (uciget_bool('enabled'))
+			service_action('restart');
+		else
+			service_action('start');
+	}
+
+	return { ok: true, backup: bak, output: chk.output };
+}
+
+function list_backups() {
+	let path = conf_path();
+	let dir = dir_of(path);
+	let re = backup_re(path);
+	let items = [];
+
+	for (let n in (lsdir(dir) ?? []))
+		if (match(n, re))
+			push(items, n);
+
+	return sort(items);
+}
+
+/* ----------------------------------------------------------------- methods */
+
+const methods = {
+	status: {
+		args: {},
+		call: function() {
+			let c = conf_info();
+			let ep = api_endpoint();
+			let pid = find_pid();
+			let st = stat(conf_path());
+
+			return {
+				running: pid > 0,
+				pid: pid,
+				uptime: proc_uptime(pid),
+				enabled: uciget_bool('enabled'),
+				package_version: pkg_version(),
+				config: conf_path(),
+				config_exists: st != null,
+				config_size: st != null ? +st.size : 0,
+				workdir: work_dir(),
+				pidfile: pid_path(),
+				http_port: c.port,
+				http_addr: c.addr,
+				dns_port: c.dns_port,
+				tls: c.tls,
+				force_https: c.force_https,
+				api_user: api_user(),
+				has_pass: api_pass() !== '',
+				pass_encrypted: `${uciget('api_pass_enc', '')}` !== '',
+				api_custom: ep.custom,
+				api_host: ep.host,
+				api_port: ep.port > 0 ? ep.port : c.port,
+				protection: c.protection
+			};
+		}
+	},
+
+	service: {
+		args: { action: 'action' },
+		call: function(req) {
+			return service_action(`${req.args?.action ?? ''}`);
+		}
+	},
+
+	service_conf: {
+		args: { enabled: 'enabled', config: 'config', workdir: 'workdir', pidfile: 'pidfile', restart: true },
+		call: function(req) {
+			let en = `${req.args?.enabled ?? '0'}`;
+			let c = uci_cursor();
+
+			c.set(UCI_PKG, UCI_SEC, 'enabled', (en === '1' || en === 'true') ? '1' : '0');
+
+			for (let opt in ['config', 'workdir', 'pidfile']) {
+				let v = trim(`${req.args?.[opt] ?? ''}`);
+				if (v !== '')
+					c.set(UCI_PKG, UCI_SEC, opt, v);
+			}
+
+			c.commit(UCI_PKG);
+			system('chmod 600 /etc/config/adguardhome 2>/dev/null');
+
+			if (req.args?.restart === true)
+				return service_action('restart');
+
+			return { ok: true };
+		}
+	},
+
+	api_endpoint: {
+		args: { enabled: 'enabled', host: 'host', port: 'port' },
+		call: function(req) {
+			let en = `${req.args?.enabled ?? '0'}`;
+			let host = trim(`${req.args?.host ?? ''}`);
+			let port = trim(`${req.args?.port ?? ''}`);
+
+			if (en === '1' || en === 'true') {
+				if (host === '')
+					return { ok: false, error: '请填写自定义 API 地址（IP 或主机名）' };
+				if (match(host, /^[A-Za-z0-9_.:-]+$/) == null || length(host) > 253)
+					return { ok: false, error: '自定义 API 地址格式不正确：只需 IP 或主机名，不要带 http:// 或路径' };
+				if (port !== '' && (match(port, /^\d+$/) == null || +port < 1 || +port > 65535))
+					return { ok: false, error: 'API 端口无效（1-65535）' };
+
+				uciset('api_custom', '1');
+				uciset('api_host', host);
+				uciset('api_port', port);
+			}
+			else {
+				uciset('api_custom', '0');
+			}
+
+			system('chmod 600 /etc/config/adguardhome 2>/dev/null');
+			return { ok: true };
+		}
+	},
+
+	creds: {
+		args: { user: 'user', pass: 'pass', clear: true },
+		call: function(req) {
+			if (req.args?.clear === true) {
+				uciset('api_pass', null);
+				uciset('api_pass_enc', null);
+			}
+			else if (req.args?.pass != null && `${req.args.pass}` !== '') {
+				let enc = encrypt_secret(`${req.args.pass}`);
+
+				if (enc == null)
+					return { ok: false, error: '无法加密保存密码（密钥文件不可写）' };
+
+				uciset('api_pass_enc', enc);
+				uciset('api_pass', null);
+			}
+
+			uciset('api_user', trim(`${req.args?.user ?? ''}`));
+			system('chmod 600 /etc/config/adguardhome 2>/dev/null');
+			return { ok: true };
+		}
+	},
+
+	/* Rewrite the AdGuard Home admin password hash in adguardhome.yaml. */
+	user_password: {
+		args: { user: 'user', hash: 'hash', restart: true },
+		call: function(req) {
+			let hash = trim(`${req.args?.hash ?? ''}`);
+
+			if (match(hash, /^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/) == null)
+				return { ok: false, error: '密码哈希格式不正确' };
+
+			let text = read_text(conf_path());
+			if (text === '')
+				return { ok: false, error: '配置文件不存在，请先完成 AdGuard Home 初始化' };
+
+			if (users_inline_unsupported(text))
+				return { ok: false, error: '暂不支持内联形式的 users 配置，请在「配置文件」页手动修改' };
+
+			let names = yaml_users(text);
+			let user = trim(`${req.args?.user ?? ''}`);
+			let target = (user !== '' && index(names, user) >= 0) ? user : (names[0] ?? user);
+
+			if (target === '')
+				return { ok: false, error: '配置文件中没有 users 条目，无法确定用户' };
+
+			let newtext = yaml_set_user_password(text, target, hash);
+			if (newtext == null)
+				return { ok: false, error: '无法生成新的用户配置' };
+
+			let res = conf_write(newtext, req.args?.restart === true);
+			if (res.ok)
+				res.user = target;
+
+			return res;
+		}
+	},
+
+	api: {
+		args: { path: 'path', method: 'method', body: 'body' },
+		call: function(req) {
+			return api_request(req);
+		}
+	},
+
+	conf_read: {
+		args: {},
+		call: function() {
+			let p = conf_path();
+			let st = stat(p);
+			return {
+				path: p,
+				exists: st != null,
+				size: st != null ? +st.size : 0,
+				content: read_text(p)
+			};
+		}
+	},
+
+	conf_check: {
+		args: { content: 'content' },
+		call: function(req) {
+			let r = check_conf_text(`${req.args?.content ?? ''}`);
+			return { ok: r.ok, output: r.output };
+		}
+	},
+
+	conf_write: {
+		args: { content: 'content', restart: true },
+		call: function(req) {
+			return conf_write(req.args?.content, req.args?.restart === true);
+		}
+	},
+
+	conf_set_dns_port: {
+		args: { port: 'port' },
+		call: function(req) {
+			let port = +`${req.args?.port ?? 0}`;
+			if (!port || port < 1 || port > 65535)
+				return { ok: false, error: '端口号无效' };
+
+			let text = read_text(conf_path());
+			if (text === '')
+				return { ok: false, error: '配置文件不存在，请先在「设置」页或 AdGuard Home 向导中初始化' };
+
+			return conf_write(yaml_set_scalar(text, 'dns', 'port', `${port}`), true);
+		}
+	},
+
+	conf_backups: {
+		args: {},
+		call: function() {
+			return { backups: list_backups() };
+		}
+	},
+
+	conf_restore: {
+		args: { name: 'name' },
+		call: function(req) {
+			let name = `${req.args?.name ?? ''}`;
+			if (match(name, /^[A-Za-z0-9_.-]+\.bak-\d{8}-\d{6}$/) == null)
+				return { ok: false, error: '非法的备份文件名' };
+
+			let file = sprintf('%s/%s', dir_of(conf_path()), name);
+			if (stat(file) == null)
+				return { ok: false, error: '备份文件不存在' };
+
+			return conf_write(read_text(file), true);
+		}
+	},
+
+	syslog: {
+		args: { lines: 'lines' },
+		call: function(req) {
+			let n = +`${req.args?.lines ?? 200}` || 200;
+			if (n < 10)
+				n = 10;
+			if (n > 2000)
+				n = 2000;
+
+			let out = run_cmd('logread -e adguardhome 2>/dev/null');
+			let lines = split(out, '\n');
+
+			while (length(lines) > 0 && trim(lines[length(lines) - 1]) === '')
+				pop(lines);
+
+			if (length(lines) > n)
+				lines = slice(lines, length(lines) - n);
+
+			return { lines: join('\n', lines) };
+		}
+	}
+};
+
+return { 'luci.adguardhome': methods };

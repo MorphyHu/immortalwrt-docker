@@ -1,0 +1,38 @@
+{
+	"luci-app-adguardhome": {
+		"description": "Grant access to AdGuard Home management",
+		"read": {
+			"ubus": {
+				"luci.adguardhome": [
+					"status",
+					"api",
+					"conf_read",
+					"conf_check",
+					"conf_backups",
+					"syslog"
+				]
+			},
+			"uci": [
+				"adguardhome"
+			]
+		},
+		"write": {
+			"ubus": {
+				"luci.adguardhome": [
+					"service",
+					"creds",
+					"api",
+					"conf_write",
+					"conf_set_dns_port",
+					"conf_restore",
+					"service_conf",
+					"api_endpoint",
+					"user_password"
+				]
+			},
+			"uci": [
+				"adguardhome"
+			]
+		}
+	}
+}

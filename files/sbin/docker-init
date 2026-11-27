@@ -1,0 +1,17 @@
+#!/bin/sh
+# Docker 入口：首次启动前把环境变量记下来交给 /etc/uci-defaults/zz-docker，然后交给 procd。
+
+if [ -f /etc/uci-defaults/zz-docker ]; then
+	: >/etc/docker.env
+	for v in LAN_IP LAN_NETMASK LAN_GATEWAY LAN_DNS LAN_IFNAME LAN_DHCP WAN_IFNAME; do
+		eval "val=\${$v-}"
+		[ -n "$val" ] && echo "$v='$val'" >>/etc/docker.env
+	done
+fi
+
+# Docker 挂进来的 resolv.conf / hosts / hostname 会盖住 OpenWrt 自己的文件
+for f in /etc/resolv.conf /etc/hosts /etc/hostname; do
+	umount "$f" 2>/dev/null
+done
+
+exec /sbin/init "$@"

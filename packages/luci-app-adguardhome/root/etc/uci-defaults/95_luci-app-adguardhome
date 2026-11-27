@@ -1,0 +1,21 @@
+#!/bin/sh
+# luci-app-adguardhome: make sure the uci section exists with sane defaults,
+# without touching anything the user already configured.
+
+[ -f /etc/config/adguardhome ] || touch /etc/config/adguardhome
+
+if ! uci -q get adguardhome.config >/dev/null 2>&1; then
+	uci -q batch <<-EOT
+		add adguardhome config
+		set adguardhome.config.enabled='0'
+		set adguardhome.config.config='/etc/adguardhome.yaml'
+		set adguardhome.config.workdir='/var/lib/adguardhome'
+		set adguardhome.config.pidfile='/run/adguardhome.pid'
+		commit adguardhome
+	EOT
+fi
+
+# the file may hold the AGH admin password
+chmod 600 /etc/config/adguardhome 2>/dev/null
+
+exit 0

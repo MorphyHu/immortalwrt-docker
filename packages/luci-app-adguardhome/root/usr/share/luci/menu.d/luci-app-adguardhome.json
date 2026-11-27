@@ -1,0 +1,57 @@
+{
+	"admin/services/adguardhome": {
+		"title": "AdGuard Home",
+		"order": 60,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [ "luci-app-adguardhome" ]
+		}
+	},
+
+	"admin/services/adguardhome/overview": {
+		"title": "概览",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "adguardhome/overview"
+		}
+	},
+
+	"admin/services/adguardhome/dns": {
+		"title": "DNS 设置",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "adguardhome/dns"
+		}
+	},
+
+	"admin/services/adguardhome/filters": {
+		"title": "过滤规则",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "adguardhome/filters"
+		}
+	},
+
+	"admin/services/adguardhome/settings": {
+		"title": "设置",
+		"order": 40,
+		"action": {
+			"type": "view",
+			"path": "adguardhome/settings"
+		}
+	},
+
+	"admin/services/adguardhome/log": {
+		"title": "日志",
+		"order": 50,
+		"action": {
+			"type": "view",
+			"path": "adguardhome/log"
+		}
+	}
+}

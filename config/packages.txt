@@ -1,0 +1,26 @@
+# 官方 feed 里的软件包，ImageBuilder 直接从 downloads.immortalwrt.org 安装。
+# 每行一个包，# 后为注释；以 - 开头表示从 ImageBuilder 默认包列表里去掉。
+# 第三方包不写在这里，见 config/custom-feeds.txt 和 packages/。
+
+# LuCI 与中文
+luci
+luci-compat
+default-settings-chn
+luci-i18n-base-zh-cn
+luci-i18n-firewall-zh-cn
+luci-i18n-package-manager-zh-cn
+
+# PassWall / HomeProxy 依赖完整版 dnsmasq
+-dnsmasq
+dnsmasq-full
+
+# PassWall（官方 luci feed）
+luci-app-passwall
+luci-i18n-passwall-zh-cn
+
+# HomeProxy（官方 luci feed）
+luci-app-homeproxy
+luci-i18n-homeproxy-zh-cn
+
+# AdGuard Home 主程序（官方 packages feed）；LuCI 界面在 packages/luci-app-adguardhome
+adguardhome
