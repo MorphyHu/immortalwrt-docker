@@ -3,7 +3,7 @@
 # 环境变量由 /sbin/docker-init 写入 /etc/docker.env。
 
 [ -f /etc/docker.env ] && . /etc/docker.env
-LAN_IP=${LAN_IP:-192.168.1.1}
+LAN_IP=${LAN_IP:-192.168.11.11}
 LAN_NETMASK=${LAN_NETMASK:-255.255.255.0}
 LAN_IFNAME=${LAN_IFNAME:-eth0}
 

@@ -1,5 +1,5 @@
-# 旁路由示例：宿主机网卡 eth0，局域网 192.168.1.0/24，主路由 192.168.1.1。
-# ImmortalWrt 不能和主路由用同一个 IP，所以这里设为 192.168.1.2。
+# 旁路由示例：宿主机网卡 eth0，局域网 192.168.11.0/24，主路由 192.168.11.1。
+# ImmortalWrt 不能和主路由用同一个 IP，所以这里设为 192.168.11.11。
 services:
   immortalwrt:
     image: morphyhu/immortalwrt:24.10.7
@@ -7,12 +7,12 @@ services:
     privileged: true
     restart: unless-stopped
     environment:
-      LAN_IP: 192.168.1.2
-      LAN_GATEWAY: 192.168.1.1
+      LAN_IP: 192.168.11.11
+      LAN_GATEWAY: 192.168.11.1
       LAN_DNS: 223.5.5.5 119.29.29.29
     networks:
       lan:
-        ipv4_address: 192.168.1.2
+        ipv4_address: 192.168.11.11
 
 networks:
   lan:
@@ -21,5 +21,5 @@ networks:
       parent: eth0
     ipam:
       config:
-        - subnet: 192.168.1.0/24
-          gateway: 192.168.1.1
+        - subnet: 192.168.11.0/24
+          gateway: 192.168.11.1

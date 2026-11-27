@@ -78,7 +78,7 @@ docker pull morphyhu/immortalwrt:24.10.7
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `LAN_IP` | `192.168.1.1` | LAN 地址，要和 macvlan 里给容器分配的 IP 一致 |
+| `LAN_IP` | `192.168.11.11` | LAN 地址，要和 macvlan 里给容器分配的 IP 一致 |
 | `LAN_NETMASK` | `255.255.255.0` | |
 | `LAN_GATEWAY` | 空 | 旁路由模式填主路由 IP |
 | `LAN_DNS` | 空 | 上游 DNS，多个用空格分隔 |
@@ -88,19 +88,19 @@ docker pull morphyhu/immortalwrt:24.10.7
 
 ### docker run（amd64 和 arm64 命令相同）
 
-假设宿主机网卡是 `eth0`，局域网 `192.168.1.0/24`，主路由 `192.168.1.1`。ImmortalWrt 不能和主路由同一个 IP，下面用 `192.168.1.2`。
+假设宿主机网卡是 `eth0`，局域网 `192.168.11.0/24`，主路由 `192.168.11.1`。ImmortalWrt 不能和主路由同一个 IP，下面用 `192.168.11.11`。
 
 ```bash
-docker network create -d macvlan --subnet=192.168.1.0/24 --gateway=192.168.1.1 -o parent=eth0 openwrt-lan
+docker network create -d macvlan --subnet=192.168.11.0/24 --gateway=192.168.11.1 -o parent=eth0 openwrt-lan
 ```
 
 ```bash
-docker run -d --name immortalwrt --restart unless-stopped --privileged --network openwrt-lan --ip 192.168.1.2 -e LAN_IP=192.168.1.2 -e LAN_GATEWAY=192.168.1.1 -e LAN_DNS="223.5.5.5 119.29.29.29" morphyhu/immortalwrt:24.10.7
+docker run -d --name immortalwrt --restart unless-stopped --privileged --network openwrt-lan --ip 192.168.11.11 -e LAN_IP=192.168.11.11 -e LAN_GATEWAY=192.168.11.1 -e LAN_DNS="223.5.5.5 119.29.29.29" morphyhu/immortalwrt:24.10.7
 ```
 
-浏览器打开 `http://192.168.1.2`，用户名 `root`，**默认没有密码**，登录后请立刻在「系统 → 管理权」里设置密码。
+浏览器打开 `http://192.168.11.11`，用户名 `root`，**默认没有密码**，登录后请立刻在「系统 → 管理权」里设置密码。
 
-> 如果局域网里没有别的路由器、要让 ImmortalWrt 当主路由，用 `LAN_IP=192.168.1.1`、`LAN_DHCP=1`，并给 WAN 再接一个 macvlan 网络（`WAN_IFNAME=eth1`）。
+> 如果局域网里没有别的路由器、要让 ImmortalWrt 当主路由，用 `LAN_IP=192.168.11.1`、`LAN_DHCP=1`，并给 WAN 再接一个 macvlan 网络（`WAN_IFNAME=eth1`）。
 
 ### docker-compose
 
@@ -177,10 +177,10 @@ N1 刷 Armbian（如 [ophub/amlogic-s9xxx-armbian](https://github.com/ophub/amlo
    ```
 
    ```bash
-   sudo ip addr add 192.168.1.250/32 dev macvlan-shim && sudo ip link set macvlan-shim up && sudo ip route add 192.168.1.2/32 dev macvlan-shim
+   sudo ip addr add 192.168.11.250/32 dev macvlan-shim && sudo ip link set macvlan-shim up && sudo ip route add 192.168.11.11/32 dev macvlan-shim
    ```
 
-7. **旁路由使用**：在需要走代理的设备上把网关和 DNS 设成 `192.168.1.2`，或者在主路由的 DHCP 里下发。
+7. **旁路由使用**：在需要走代理的设备上把网关和 DNS 设成 `192.168.11.11`，或者在主路由的 DHCP 里下发。
 
 ## 增删软件包
 
