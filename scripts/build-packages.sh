@@ -33,6 +33,9 @@ for d in "$ROOT"/packages/*/; do
 	pkgs+=("$(basename "$d")")
 done
 
+# 官方 feed 里有同名包时（如 25.12 官方也有 luci-app-adguardhome）SDK 会编官方那个，先把它们卸掉
+./scripts/feeds uninstall "${pkgs[@]}" >>"$LOGS/sdk-feeds-$ARCH.log" 2>&1 || true
+
 {
 	for p in "${pkgs[@]}"; do echo "CONFIG_PACKAGE_$p=m"; done
 	echo "CONFIG_LUCI_LANG_zh_Hans=y"

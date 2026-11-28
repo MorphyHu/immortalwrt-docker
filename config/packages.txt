@@ -1,5 +1,6 @@
 # 官方 feed 里的软件包，ImageBuilder 直接从 downloads.immortalwrt.org 安装。
 # 每行一个包，# 后为注释；以 - 开头表示从 ImageBuilder 默认包列表里去掉。
+# 包名后面可以加版本条件 >=x 或 <x（如 >=24.10），只在符合的 ImmortalWrt 版本里安装。
 # 第三方包不写在这里，见 config/custom-feeds.txt 和 packages/。
 
 # LuCI 与中文
@@ -8,7 +9,9 @@ luci-compat
 default-settings-chn
 luci-i18n-base-zh-cn
 luci-i18n-firewall-zh-cn
-luci-i18n-package-manager-zh-cn
+# 软件包管理界面：24.10 起叫 package-manager，23.05 叫 opkg
+luci-i18n-package-manager-zh-cn  >=24.10
+luci-i18n-opkg-zh-cn             <24.10
 
 # PassWall / HomeProxy 依赖完整版 dnsmasq
 -dnsmasq

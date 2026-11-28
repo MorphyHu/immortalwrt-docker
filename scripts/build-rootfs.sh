@@ -25,7 +25,17 @@ for c in QCOW2_IMAGES VDI_IMAGES VMDK_IMAGES VHDX_IMAGES ISO_IMAGES; do
 done
 grep -q '^CONFIG_TARGET_ROOTFS_TARGZ=y' .config || echo 'CONFIG_TARGET_ROOTFS_TARGZ=y' >>.config
 
-packages=$(cat <(config_lines "$ROOT/config/packages.txt") "$IPK/install.txt" | tr '\n' ' ')
+# 本地包：apk 会在官方源和本地仓库里挑版本号最高的同名包（25.12 官方也有 luci-app-adguardhome），
+# 所以 apk 版本写成 名字=版本 固定用本地的；ipk 版本没有这个问题
+local_pkgs=$(while read -r p; do
+	f=$(pkg_files "$IPK" "$p" | head -n1)
+	case $f in
+	*.apk) v=${f##*/}; v=${v#"$p"-}; echo "$p=${v%.apk}" ;;
+	*) echo "$p" ;;
+	esac
+done <"$IPK/install.txt")
+base_pkgs=$(pkg_lines "$ROOT/config/packages.txt") || exit 1
+packages=$(echo $base_pkgs $local_pkgs)
 echo ">>> 安装包: $packages"
 echo ">>> make image（日志: $LOG）"
 if ! make image PROFILE=generic PACKAGES="$packages" FILES="$ROOT/files" ROOTFS_PARTSIZE=1024 >"$LOG" 2>&1; then

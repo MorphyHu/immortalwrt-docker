@@ -28,6 +28,23 @@ set_target() {
 # 读取配置文件：去掉注释和空行
 config_lines() { sed -e 's/#.*//' -e 's/[[:space:]]*$//' -e '/^$/d' "$1"; }
 
+# version_at_least <x>：VERSION >= x，按版本号比较（24.10.7 >= 24.10）
+version_at_least() { [ "$(printf '%s\n' "$1" "$VERSION" | sort -V | head -n1)" = "$1" ]; }
+
+# pkg_lines <文件>：读包列表。第二列是可选的版本条件 >=x 或 <x，不满足的行跳过
+pkg_lines() {
+	local p cond
+	while read -r p cond; do
+		case $cond in
+		'') ;;
+		'>='*) version_at_least "${cond#>=}" || continue ;;
+		'<'*) ! version_at_least "${cond#<}" || continue ;;
+		*) die "Bad package line" "$1: 包 $p 的版本条件 '$cond' 无法识别（只支持 >=x / <x）" ;;
+		esac
+		echo "$p"
+	done < <(config_lines "$1")
+}
+
 # fetch <文件名前缀>：按 sha256sums 下载并校验 SDK / ImageBuilder，打印本地路径
 fetch() {
 	local sums name sha file
