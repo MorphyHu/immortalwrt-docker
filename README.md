@@ -156,6 +156,8 @@ docker compose up -d
 - **停止**：`STOPSIGNAL SIGUSR1`，让 procd 走正常关机流程。
 - **内核模块**：容器用宿主机内核，镜像里带的 kmod 加载不上（日志里会有报错，可以忽略），需要的模块要在**宿主机**上加载，见下文。
 
+> **宿主机 Docker 配了代理时**：如果 `~/.docker/config.json` 里有 `"proxies"`，Docker 会把 `HTTP_PROXY` / `HTTPS_PROXY` 注入每个新容器。路由器自己的 curl（PassWall 组件更新、订阅、规则更新）都会去走那个代理，代理不通时全部失败。启动时加上 `-e HTTP_PROXY= -e HTTPS_PROXY= -e http_proxy= -e https_proxy= -e NO_PROXY= -e no_proxy=` 把它们清空即可（容器里执行 `env | grep -i proxy` 可以检查）。
+
 ### 宿主机需要的内核模块
 
 PassWall / HomeProxy 透明代理（TPROXY）和 EasyTier 依赖 `tun`、`nft_tproxy`、`nft_socket`、`xt_TPROXY` 等模块。在宿主机上运行一次 [scripts/host-modules.sh](scripts/host-modules.sh)，它会立即加载这些模块，并写入 `/etc/modules-load.d/immortalwrt.conf`，以后开机自动加载：
