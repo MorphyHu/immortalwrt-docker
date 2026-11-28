@@ -6,6 +6,9 @@ services:
     container_name: immortalwrt
     privileged: true
     restart: unless-stopped
+    volumes:
+      # 配置持久化：/etc 的改动保存在 ./data/etc，删掉容器重建也不丢（需要 Linux 本地文件系统）
+      - ./data:/data
     environment:
       LAN_IP: 192.168.11.11
       LAN_GATEWAY: 192.168.11.1

@@ -39,7 +39,14 @@ fi
 uci set dhcp.lan.dhcpv6=disabled
 uci set dhcp.lan.ra=disabled
 uci set dhcp.lan.ndp=disabled
+# ImmortalWrt 默认开启 DNS 重定向：把局域网发往任何 DNS 服务器的 53 端口请求都劫持到本机 dnsmasq，默认关掉
+uci set dhcp.@dnsmasq[0].dns_redirect=0
 uci commit dhcp
+
+# LuCI「软件包」页面里的 opkg update 走 uhttpd CGI，默认 60 秒超时；镜像慢时会被掐断，
+# 页面报 "Unexpected end of JSON input"
+uci set uhttpd.main.script_timeout=600
+uci commit uhttpd
 
 # 防火墙：ImmortalWrt 默认开启的流量卸载需要宿主机内核有 nf_flow_table，
 # 没有的话 fw4 整个规则集加载失败，LAN 入站全部被丢弃（LuCI 打不开），容器里一律关掉

@@ -15,10 +15,10 @@ tarball=$(fetch immortalwrt-imagebuilder)
 extract "$tarball" "$IB"
 cd "$IB"
 
-# 只把要安装的第三方 ipk 放进 ImageBuilder 的本地仓库（SDK 顺带编出的依赖仍用官方源）；
-# 本地包没有官方签名，关闭签名校验
-while read -r p; do cp "$IPK/${p}_"*.ipk packages/; done <"$IPK/install.txt"
-sed -i '/check_signature/d' repositories.conf
+# 只把要安装的第三方包放进 ImageBuilder 的本地仓库（SDK 顺带编出的依赖仍用官方源）；
+# opkg 版本（24.10 及以前）本地包没有官方签名，关闭签名校验；apk 版本由 ImageBuilder 自己签名
+while read -r p; do pkg_files "$IPK" "$p" | xargs -r cp -t packages/; done <"$IPK/install.txt"
+[ ! -f repositories.conf ] || sed -i '/check_signature/d' repositories.conf
 # Docker 只需要 rootfs.tar.gz；关掉需要 qemu-img / mkisofs 的虚拟机镜像和 ISO
 for c in QCOW2_IMAGES VDI_IMAGES VMDK_IMAGES VHDX_IMAGES ISO_IMAGES; do
 	sed -i "s/^CONFIG_$c=y/# CONFIG_$c is not set/" .config
@@ -29,8 +29,8 @@ packages=$(cat <(config_lines "$ROOT/config/packages.txt") "$IPK/install.txt" | 
 echo ">>> 安装包: $packages"
 echo ">>> make image（日志: $LOG）"
 if ! make image PROFILE=generic PACKAGES="$packages" FILES="$ROOT/files" ROOTFS_PARTSIZE=1024 >"$LOG" 2>&1; then
-	# 把 opkg 报错里跟具体包有关的行标出来
-	{ grep -E "Unknown package|Cannot satisfy|cannot find dependency|Cannot install package|check_data_file_clashes|incompatible with the architectures|wants to install file" "$LOG" || true; } |
+	# 把 opkg / apk 报错里跟具体包有关的行标出来
+	{ grep -E "Unknown package|Cannot satisfy|cannot find dependency|Cannot install package|check_data_file_clashes|incompatible with the architectures|wants to install file|no such package|breaks: |conflicts: |unable to select packages" "$LOG" || true; } |
 		sort -u | while read -r line; do error "ImageBuilder ($ARCH)" "$line"; done
 	tail -n 80 "$LOG"
 	die "ImageBuilder failed" "$ARCH make image 失败，见 $(basename "$LOG")"

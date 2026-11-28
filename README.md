@@ -1,6 +1,6 @@
 # ImmortalWrt Docker 镜像
 
-基于 [ImmortalWrt](https://github.com/immortalwrt/immortalwrt) **v24.10.7** 的 Docker 镜像，
+基于 [ImmortalWrt](https://github.com/immortalwrt/immortalwrt) **v24.10.7**（默认版本，可改，见[编译其它版本](#编译其它版本)）的 Docker 镜像，
 用官方 ImageBuilder 生成 rootfs，再用 `FROM scratch` 打包。一个 multi-arch tag 同时支持 x86_64 和 ARM64（含斐讯 N1）。
 
 ```bash
@@ -19,7 +19,7 @@ docker pull morphyhu/immortalwrt:24.10.7
 | ARM64 通用 | linux/arm64 | armsr/armv8 |
 | 斐讯 N1（Amlogic S905D） | linux/arm64 | 复用 armsr/armv8，见 [N1 部署](#斐讯-n1-部署) |
 
-> 版本说明：`v24.10.7` tag 和 `downloads.immortalwrt.org/releases/24.10.7` 都已确认存在，直接使用该版本。
+> `latest` 始终指向默认版本（[config/version.env](config/version.env) 里的 `IMMORTALWRT_VERSION`）。手动编译的其它版本只推送 `<版本>`、`<版本>-amd64`、`<版本>-arm64`，不会覆盖 `latest`。
 
 ## 集成的软件包
 
@@ -48,33 +48,34 @@ docker pull morphyhu/immortalwrt:24.10.7
 ├── Dockerfile                    # FROM scratch + rootfs.tar.gz
 ├── docker-compose.yml            # macvlan 旁路由示例
 ├── config/
-│   ├── version.env               # ImmortalWrt 版本
+│   ├── version.env               # ImmortalWrt 默认版本（IMMORTALWRT_VERSION=24.10.7）
 │   ├── packages.txt              # 官方 feed 的包（ImageBuilder 安装）
 │   └── custom-feeds.txt          # 第三方 git 仓库（SDK 编译）
 ├── packages/
 │   └── luci-app-adguardhome/     # 本地包，SDK 编译
 ├── files/                        # 覆盖进 rootfs 的文件（ImageBuilder FILES=）
 │   ├── etc/inittab               # 去掉串口登录
-│   ├── etc/uci-defaults/zz-docker# 首次启动：网络/DHCP/sysctl/默认主题
-│   └── sbin/docker-init          # 容器入口：记录环境变量，exec /sbin/init
+│   ├── etc/uci-defaults/zz-docker# 首次启动：网络/DHCP/DNS/sysctl/默认主题
+│   └── sbin/docker-init          # 容器入口：挂载 /data 持久化，记录环境变量，exec /sbin/init
 └── scripts/
     ├── common.sh
     ├── build-packages.sh         # SDK 编译第三方包
-    └── build-rootfs.sh           # ImageBuilder 生成 rootfs
+    ├── build-rootfs.sh           # ImageBuilder 生成 rootfs
+    └── host-modules.sh           # 在宿主机上运行：加载内核模块并设为开机加载
 ```
 
 构建流程（每个架构）：
 
 1. `build-packages.sh`：下载 ImmortalWrt SDK（校验 sha256），`feeds update/install`，克隆 `custom-feeds.txt` 里的仓库和 `packages/` 下的包到 SDK 的 `package/custom/`，逐个 `make package/<包>/compile`，得到 ipk。
 2. `build-rootfs.sh`：下载 ImageBuilder，把上一步的 ipk 放进它的本地仓库 `packages/`，`make image PACKAGES=... FILES=files/`，取出 `*-rootfs.tar.gz`。
-3. `docker buildx build --platform linux/<arch>`，推送 `24.10.7-<arch>`。
-4. 两个架构都成功后，`docker buildx imagetools create` 生成 `24.10.7` 和 `latest`。
+3. `docker buildx build --platform linux/<arch>`，推送 `<版本>-<arch>`。
+4. 两个架构都成功后，`docker buildx imagetools create` 生成 `<版本>`（默认版本再加 `latest`）。
 
 ## 快速开始
 
 ### 环境变量
 
-只在**容器第一次启动**时生效（之后在 LuCI 里改的配置不会被覆盖）。
+只在**容器第一次启动**时生效（之后在 LuCI 里改的配置不会被覆盖）。挂载了 [`/data`](#持久化data-目录) 时，“第一次”指 `data` 目录还是空的时候；之后删掉容器重建，改环境变量也不会再生效，要在 LuCI 里改。
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
@@ -94,9 +95,17 @@ docker pull morphyhu/immortalwrt:24.10.7
 docker network create -d macvlan --subnet=192.168.11.0/24 --gateway=192.168.11.1 -o parent=eth0 openwrt-lan
 ```
 
+在一个固定目录里运行（例如 `/opt/immortalwrt`），配置保存在它下面的 `data/`：
+
 ```bash
-docker run -d --name immortalwrt --restart unless-stopped --privileged --network openwrt-lan --ip 192.168.11.11 -e LAN_IP=192.168.11.11 -e LAN_GATEWAY=192.168.11.1 -e LAN_DNS="223.5.5.5 119.29.29.29" morphyhu/immortalwrt:24.10.7
+mkdir -p /opt/immortalwrt && cd /opt/immortalwrt
 ```
+
+```bash
+docker run -d --name immortalwrt --restart unless-stopped --privileged --network openwrt-lan --ip 192.168.11.11 -v "$PWD/data:/data" -e LAN_IP=192.168.11.11 -e LAN_GATEWAY=192.168.11.1 -e LAN_DNS="223.5.5.5 119.29.29.29" morphyhu/immortalwrt:24.10.7
+```
+
+不想持久化就去掉 `-v "$PWD/data:/data"`，见下面[持久化](#持久化data-目录)。
 
 浏览器打开 `http://192.168.11.11`，用户名 `root`，**默认没有密码**，登录后请立刻在「系统 → 管理权」里设置密码。
 
@@ -104,11 +113,31 @@ docker run -d --name immortalwrt --restart unless-stopped --privileged --network
 
 ### docker-compose
 
-见 [docker-compose.yml](docker-compose.yml)：
+见 [docker-compose.yml](docker-compose.yml)（已挂载 `./data`）：
 
 ```bash
 docker compose up -d
 ```
+
+### 持久化（data 目录）
+
+把宿主机目录挂到容器的 `/data`，入口脚本会用 overlay 把 `/etc` 叠加到 `data/etc` 上（和 OpenWrt 自己的 overlay 一个思路）：`data/etc` 里只放改动过的文件，镜像里的原始文件不动。
+
+| 操作 | 不挂 `/data` | 挂了 `/data` |
+|---|---|---|
+| LuCI 里重启、`docker restart`、宿主机重启 | 保留 | 保留 |
+| `docker rm` 后重新 `docker run`（含升级镜像） | **丢失** | 保留 |
+
+保存的内容：`/etc` 下的一切，包括 UCI 配置（`/etc/config`）、root 密码、SSH 密钥、AdGuard Home 的 `/etc/adguardhome.yaml`。
+
+不保存的内容：
+- 用 opkg 新装的软件包（装在 `/usr` 下）。重建容器后要重新装，常用的包建议加进[镜像](#增删软件包)。
+- AdGuard Home 的工作目录 `/var/lib/adguardhome`（统计、查询日志），它在内存里（OpenWrt 的 `/var` 指向 `/tmp`），重启就会清空，挂不挂 `/data` 都一样。
+
+注意：
+- `data` 目录要在 **Linux 本地文件系统**上（ext4、xfs、btrfs 都行）。Docker Desktop（macOS / Windows）的目录挂载不支持 overlay，换成命名卷：`-v immortalwrt-data:/data`。
+- 要恢复出厂设置：停掉容器，删掉 `data` 目录，再启动。
+- 首次启动的初始化脚本（`/etc/uci-defaults`）只在 `data` 为空时运行一次，换新版本镜像也不会再跑，不会覆盖你改过的配置。
 
 ### Docker 场景下做了哪些调整
 
@@ -119,6 +148,8 @@ docker compose up -d
 - **时间**：禁用 `sysntpd`（`--privileged` 下 NTP 会改宿主机时钟）。
 - **sysctl**：`--privileged` 下 `/proc/sys` 可写，`kernel.*`、`fs.*`、`vm.*` 这些是全局的，会改到宿主机。首次启动时只保留按网络命名空间隔离的 `net.ipv4.*`、`net.ipv6.*`、`net.netfilter.*`。
 - **防火墙**：firewall4 / nftables 只作用在容器自己的网络命名空间，不影响宿主机的 Docker iptables 规则。关闭软件/硬件流量卸载：它依赖宿主机内核的 `nf_flow_table`，缺这个模块时 fw4 整个规则集加载失败，LuCI 会打不开。FullCone NAT 依赖 ImmortalWrt 自己的内核模块，宿主机内核没有时会自动关闭（日志里的 `nft_try_fullcone failed` 可以忽略）。
+- **DNS 重定向**：关闭 dnsmasq 的「DNS 重定向」（`dhcp.@dnsmasq[0].dns_redirect=0`）。ImmortalWrt 默认会把局域网里发往任何 DNS 服务器的 53 端口请求都劫持到本机，旁路由下会干扰其他设备，需要的话在「网络 → DHCP/DNS」里打开。
+- **LuCI 超时**：uhttpd 的 CGI 超时从 60 秒改成 600 秒。「系统 → 软件包」里的「更新列表」要跑完 `opkg update`，镜像慢时超过 60 秒会被掐断，页面报 `SyntaxError: Unexpected end of JSON input`。
 - **DNS 文件**：入口脚本卸载 Docker 挂进来的 `/etc/resolv.conf`、`/etc/hosts`、`/etc/hostname`，由 OpenWrt 自己管理。
 - **inittab**：去掉串口登录（容器里没有终端）。
 - **停止**：`STOPSIGNAL SIGUSR1`，让 procd 走正常关机流程。
@@ -126,17 +157,15 @@ docker compose up -d
 
 ### 宿主机需要的内核模块
 
-PassWall / HomeProxy 透明代理和 EasyTier 依赖这些模块（内核里已内置的会加载失败，可以忽略）：
+PassWall / HomeProxy 透明代理（TPROXY）和 EasyTier 依赖 `tun`、`nft_tproxy`、`nft_socket`、`xt_TPROXY` 等模块。在宿主机上运行一次 [scripts/host-modules.sh](scripts/host-modules.sh)，它会立即加载这些模块，并写入 `/etc/modules-load.d/immortalwrt.conf`，以后开机自动加载：
 
 ```bash
-for m in tun nf_tables nft_chain_nat nft_nat nft_masq nft_redir nft_ct nft_fib nft_fib_inet nft_fib_ipv4 nft_fib_ipv6 nft_reject_inet nft_tproxy nf_tproxy_ipv4 nf_tproxy_ipv6 nft_socket nf_socket_ipv4 nf_socket_ipv6 xt_TPROXY xt_socket; do sudo modprobe $m 2>/dev/null || echo "跳过 $m"; done
+curl -fsSL https://raw.githubusercontent.com/MorphyHu/immortalwrt-docker/master/scripts/host-modules.sh | sudo sh
 ```
 
-开机自动加载：
+为什么不能做进镜像：容器和宿主机共用一个内核，但看不到宿主机的文件系统，没法替宿主机写开机配置；镜像里的 kmod 是给 ImmortalWrt 自己的内核编译的，版本对不上宿主机内核，加载不了。
 
-```bash
-printf '%s\n' tun nft_tproxy nf_tproxy_ipv4 nf_tproxy_ipv6 nft_socket nf_socket_ipv4 nf_socket_ipv6 xt_TPROXY xt_socket | sudo tee /etc/modules-load.d/immortalwrt.conf
-```
+已在 Rocky Linux 9（内核 5.14，x86_64）上测过：加载模块后 PassWall 用 TPROXY 方式透明代理 TCP，境外流量走节点、国内直连。
 
 ## 斐讯 N1 部署
 
@@ -166,7 +195,7 @@ N1 刷 Armbian（如 [ophub/amlogic-s9xxx-armbian](https://github.com/ophub/amlo
    printf '[Unit]\nDescription=eth0 promisc\nAfter=network-online.target\n\n[Service]\nType=oneshot\nExecStart=/sbin/ip link set eth0 promisc on\n\n[Install]\nWantedBy=multi-user.target\n' | sudo tee /etc/systemd/system/promisc-eth0.service && sudo systemctl enable --now promisc-eth0
    ```
 
-4. **加载内核模块**：执行上面「宿主机需要的内核模块」两条命令。
+4. **加载内核模块**：执行上面「宿主机需要的内核模块」里的命令。
 
 5. **创建 macvlan 网络并启动**：同上面的 `docker network create` 和 `docker run`，或者 `docker compose up -d`。`docker pull` 会自动拉 arm64 版本。
 
@@ -197,15 +226,23 @@ N1 刷 Armbian（如 [ophub/amlogic-s9xxx-armbian](https://github.com/ophub/amlo
 
 改完推到 `master`，GitHub Actions 会自动重新构建并推送。
 
-## 升级 ImmortalWrt 版本
+## 编译其它版本
 
-1. 确认新版本在 `https://downloads.immortalwrt.org/releases/` 下存在。
-2. 修改 [config/version.env](config/version.env) 里的 `IMMORTALWRT_VERSION`。
-3. 把本 README 和 `docker-compose.yml` 里的 tag 改成新版本，推送。
+ImmortalWrt 版本是一个变量，默认值在 [config/version.env](config/version.env)：
 
-也可以在 GitHub 的 Actions 页面手动运行 workflow，在 `version` 里临时填一个版本（不改仓库）。
+```bash
+IMMORTALWRT_VERSION=24.10.7
+```
 
-升级容器：
+- **改默认版本**：修改 `IMMORTALWRT_VERSION`，推到 `master`。Actions 会编译并推送 `<新版本>` 和 `latest`。顺手把本 README 和 `docker-compose.yml` 里的 tag 改掉。
+- **临时编一个版本**（不改仓库）：GitHub → Actions → Build ImmortalWrt Docker image → Run workflow，`version` 填版本号。只想试试能不能编过，就取消勾选 `push`，不会推送到 Docker Hub。
+- **本地编译**：`VERSION=24.10.6 scripts/build-packages.sh amd64`，见[本地构建](#本地构建)。
+
+可用版本见 <https://downloads.immortalwrt.org/releases/>。脚本会自动识别 SDK / ImageBuilder 的压缩格式（24.10 起是 `.tar.zst`，23.05 是 `.tar.xz`）和包格式（25.12 起从 opkg 的 ipk 换成了 apk）。
+
+VERSION_STATUS_PLACEHOLDER
+
+## 升级容器
 
 ```bash
 docker pull morphyhu/immortalwrt:24.10.7
@@ -215,7 +252,10 @@ docker pull morphyhu/immortalwrt:24.10.7
 docker rm -f immortalwrt
 ```
 
-然后重新 `docker run` / `docker compose up -d`。**容器重建后配置会丢失**，升级前在 LuCI「系统 → 备份/升级」里下载备份，升级后再恢复。
+然后用原来的命令重新 `docker run` / `docker compose up -d`。
+
+- 挂了 [`/data`](#持久化data-目录)：配置都在，直接用新镜像启动即可。
+- 没挂 `/data`：**容器重建后配置会丢失**，升级前在 LuCI「系统 → 备份/升级」里下载备份，升级后再恢复。
 
 ## GitHub Actions 配置
 
@@ -224,12 +264,12 @@ docker rm -f immortalwrt
 - `DOCKERHUB_USERNAME`：Docker Hub 用户名
 - `DOCKERHUB_TOKEN`：Docker Hub Access Token（Account Settings → Security 里创建，需要 Read & Write 权限）
 
-触发方式：推送到 `master`（改动 `config/`、`files/`、`packages/`、`scripts/`、`Dockerfile`、workflow 时），或在 Actions 页面手动运行。
+触发方式：推送到 `master`（改动 `config/`、`files/`、`packages/`、`scripts/`、`Dockerfile`、workflow 时），或在 Actions 页面手动运行（可以填 `version`、取消 `push`，见[编译其它版本](#编译其它版本)）。
 
 ### 构建失败怎么看
 
 - SDK 阶段每个第三方包单独编译、单独写日志。失败时 Actions 会出现 `Package build failed: <包名>` 的错误注解，并打印该包日志的最后 60 行；其他包继续编译，最后列出所有失败的包。
-- ImageBuilder 阶段失败时，会把 opkg 输出里 `Unknown package 'xxx'`、`Cannot satisfy dependencies`、文件冲突等跟具体包有关的行逐条标成错误注解。
+- ImageBuilder 阶段失败时，会把 opkg / apk 输出里 `Unknown package 'xxx'`、`Cannot satisfy dependencies`、文件冲突等跟具体包有关的行逐条标成错误注解。
 - 完整日志在该次运行的 Artifacts 里：`logs-amd64` / `logs-arm64`（`sdk-<arch>-<包名>.log`、`imagebuilder-<arch>.log` 等）。
 
 ## 本地构建
@@ -239,6 +279,8 @@ docker rm -f immortalwrt
 ```bash
 scripts/build-packages.sh arm64 && scripts/build-rootfs.sh arm64
 ```
+
+编其它版本在前面加 `VERSION=`：`VERSION=24.10.6 scripts/build-packages.sh arm64 && VERSION=24.10.6 scripts/build-rootfs.sh arm64`。
 
 ```bash
 docker buildx build --platform linux/arm64 -t morphyhu/immortalwrt:24.10.7-arm64 --load .

@@ -33,9 +33,10 @@ fetch() {
 	local sums name sha file
 	sums=$(curl -fsSL "$BASE_URL/sha256sums") ||
 		die "Download failed" "无法获取 $BASE_URL/sha256sums，请确认版本 $VERSION 存在"
-	read -r sha name < <(grep -E " \*?$1-[^ ]*\.tar\.zst$" <<<"$sums" | head -n1) || true
+	# 24.10 起是 .tar.zst，23.05 及更早是 .tar.xz
+	read -r sha name < <(grep -E " \*?$1-[^ ]*\.tar\.(zst|xz)$" <<<"$sums" | head -n1) || true
 	name=${name#\*}
-	[ -n "$name" ] || die "Download failed" "$BASE_URL 下没有 $1*.tar.zst"
+	[ -n "$name" ] || die "Download failed" "$BASE_URL 下没有 $1*.tar.zst / .tar.xz"
 	file=$DL/$name
 	if ! echo "$sha  $file" | sha256sum -c --status 2>/dev/null; then
 		echo ">>> 下载 $BASE_URL/$name" >&2
@@ -45,8 +46,12 @@ fetch() {
 	echo "$file"
 }
 
-# extract <tar.zst> <目录>
+# extract <tar.zst|tar.xz> <目录>（tar 按文件内容自动识别压缩格式）
 extract() {
 	rm -rf "$2" && mkdir -p "$2"
-	tar --zstd -xf "$1" -C "$2" --strip-components=1
+	tar -xf "$1" -C "$2" --strip-components=1
 }
+
+# 包文件名：ipk 是 <名字>_<版本>_<架构>.ipk（24.10 及以前），apk 是 <名字>-<版本>.apk（25.12 起）
+# pkg_files <目录> <包名>：列出这个包的文件
+pkg_files() { ls "$1/$2"_*.ipk "$1/$2"-[0-9]*.apk 2>/dev/null || true; }

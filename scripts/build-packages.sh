@@ -56,13 +56,16 @@ done
 
 # package/ 下的包统一输出到 bin/packages/<pkgarch>/base/，正好就是这些第三方包
 rm -rf "$OUT" && mkdir -p "$OUT"
-cp bin/packages/*/base/*.ipk "$OUT/"
+cp bin/packages/*/base/*.[ia]pk "$OUT/"
 {
 	printf '%s\n' "${pkgs[@]}"
-	for f in "$OUT"/luci-i18n-*-zh-cn_*.ipk; do [ -e "$f" ] || continue; f=$(basename "$f"); echo "${f%%_*}"; done
+	# 中文语言包：文件名都是 luci-i18n-<名字>-zh-cn 后面接版本
+	for f in "$OUT"/luci-i18n-*-zh-cn[-_]*.[ia]pk; do
+		[ -e "$f" ] && basename "$f" | sed -E 's/^(luci-i18n-.*-zh-cn)[-_].*/\1/'
+	done
 } | sort -u >"$OUT/install.txt"
 
 for p in "${pkgs[@]}"; do
-	ls "$OUT/${p}_"*.ipk >/dev/null 2>&1 || die "Package missing" "$p 编译成功但没有生成 ipk"
+	[ -n "$(pkg_files "$OUT" "$p")" ] || die "Package missing" "$p 编译成功但没有生成 ipk/apk"
 done
 echo ">>> 第三方包已生成："; cat "$OUT/install.txt"
