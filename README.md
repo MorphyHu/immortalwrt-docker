@@ -170,7 +170,7 @@ curl -fsSL https://raw.githubusercontent.com/MorphyHu/immortalwrt-docker/master/
 
 ## 斐讯 N1 部署
 
-N1 刷 Armbian（如 [ophub/amlogic-s9xxx-armbian](https://github.com/ophub/amlogic-s9xxx-armbian)）后，直接用 arm64 镜像。
+N1 刷 Armbian（如 [ophub/amlogic-s9xxx-armbian](https://github.com/ophub/amlogic-s9xxx-armbian)）后，直接用 arm64 镜像。先用 `uname -r` 看内核版本：5.4 等低于 5.6 的内核只能用 24.10.7 / 23.05.7，25.12 需要 5.6 以上（见[编译其它版本](#编译其它版本)）。
 
 1. **装 Docker**
 
@@ -243,11 +243,13 @@ IMMORTALWRT_VERSION=24.10.7
 
 各版本测试情况（2026-11-28）：
 
-| 版本 | 编译 | Docker Hub | 实机运行 |
-|---|---|---|---|
-| 24.10.7（默认） | ✅ amd64 / arm64 | `24.10.7`、`latest` | ✅ Rocky Linux 9 x86_64 |
-| 23.05.7 | ✅ amd64 / arm64 | `23.05.7` | ✅ Rocky Linux 9 x86_64：LuCI、6 个插件、`/data` 持久化 |
-| 25.12.2 | ✅ amd64 / arm64 | 未推送 | 未测试（25.12 起改用 apk 包管理） |
+| 版本 | 编译 | Docker Hub | 实机运行 | 宿主机内核要求 |
+|---|---|---|---|---|
+| 24.10.7（默认） | ✅ amd64 / arm64 | `24.10.7`、`latest` | ✅ Rocky Linux 9 x86_64（内核 5.14）；✅ 斐讯 N1 Debian 10（内核 5.4） | 无特别要求 |
+| 23.05.7 | ✅ amd64 / arm64 | `23.05.7` | ✅ Rocky Linux 9 x86_64：LuCI、6 个插件、`/data` 持久化 | 无特别要求 |
+| 25.12.2 | ✅ amd64 / arm64 | `25.12.2` | ✅ Rocky Linux 9 x86_64；❌ 斐讯 N1（内核 5.4）启动卡死 | **≥ 5.6** |
+
+> **25.12 需要宿主机内核 5.6 以上。** 25.12 的 ubus（2026-06-28 版）用 `getrandom(GRND_INSECURE)` 生成连接 ID，这个标志 Linux 5.6 才有。在 5.4 内核上 ubusd 会拒绝所有连接，procd 停在 `- ubus -` 之后，容器起不来（没有 IP、LuCI 打不开）。查看内核版本：`uname -r`。内核较老的设备（如很多斐讯 N1 固件是 5.4）请用 24.10.7 或 23.05.7。
 
 版本之间的差别已经在脚本和 [config/packages.txt](config/packages.txt) 里处理：
 - 23.05 的软件包管理界面是 `luci-app-opkg`，中文包是 `luci-i18n-opkg-zh-cn`（24.10 起是 `luci-i18n-package-manager-zh-cn`），`packages.txt` 里用版本条件 `>=24.10` / `<24.10` 区分。
