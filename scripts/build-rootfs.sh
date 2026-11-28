@@ -26,12 +26,14 @@ done
 grep -q '^CONFIG_TARGET_ROOTFS_TARGZ=y' .config || echo 'CONFIG_TARGET_ROOTFS_TARGZ=y' >>.config
 
 # 本地包：apk 会在官方源和本地仓库里挑版本号最高的同名包（25.12 官方也有 luci-app-adguardhome），
-# 所以 apk 版本写成 名字=版本 固定用本地的；ipk 版本没有这个问题
+# 所以 apk 版本固定用本地包的版本；ipk 版本没有这个问题。
+# 用 名字~版本（前缀匹配）而不是 名字=版本：25.12 ImageBuilder 的 FormatPackages 处理 = 有 bug，
+# 会把这个版本号带到后面所有不带版本的包上
 local_pkgs=$(while read -r p; do
 	f=$(pkg_files "$IPK" "$p" | head -n1)
 	case $f in
-	*.apk) v=${f##*/}; v=${v#"$p"-}; echo "$p=${v%.apk}" ;;
-	*) echo "$p" ;;
+	(*.apk) v=${f##*/}; v=${v#"$p"-}; echo "$p~${v%.apk}" ;;
+	(*) echo "$p" ;;
 	esac
 done <"$IPK/install.txt")
 base_pkgs=$(pkg_lines "$ROOT/config/packages.txt") || exit 1
