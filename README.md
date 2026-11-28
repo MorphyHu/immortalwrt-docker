@@ -12,6 +12,7 @@ docker pull morphyhu/immortalwrt:24.10.7
 | `24.10.7`、`latest` | multi-arch manifest（amd64 + arm64），自动拉取对应架构 |
 | `24.10.7-amd64` | 只有 x86_64 |
 | `24.10.7-arm64` | 只有 ARM64 |
+| `23.05.7`（及 `-amd64` / `-arm64`） | ImmortalWrt 23.05.7，同样的插件 |
 
 | 平台 | Docker platform | ImmortalWrt target |
 |---|---|---|
@@ -240,7 +241,17 @@ IMMORTALWRT_VERSION=24.10.7
 
 可用版本见 <https://downloads.immortalwrt.org/releases/>。脚本会自动识别 SDK / ImageBuilder 的压缩格式（24.10 起是 `.tar.zst`，23.05 是 `.tar.xz`）和包格式（25.12 起从 opkg 的 ipk 换成了 apk）。
 
-VERSION_STATUS_PLACEHOLDER
+各版本测试情况（2026-11-28）：
+
+| 版本 | 编译 | Docker Hub | 实机运行 |
+|---|---|---|---|
+| 24.10.7（默认） | ✅ amd64 / arm64 | `24.10.7`、`latest` | ✅ Rocky Linux 9 x86_64 |
+| 23.05.7 | ✅ amd64 / arm64 | `23.05.7` | ✅ Rocky Linux 9 x86_64：LuCI、6 个插件、`/data` 持久化 |
+| 25.12.2 | ✅ amd64 / arm64 | 未推送 | 未测试（25.12 起改用 apk 包管理） |
+
+版本之间的差别已经在脚本和 [config/packages.txt](config/packages.txt) 里处理：
+- 23.05 的软件包管理界面是 `luci-app-opkg`，中文包是 `luci-i18n-opkg-zh-cn`（24.10 起是 `luci-i18n-package-manager-zh-cn`），`packages.txt` 里用版本条件 `>=24.10` / `<24.10` 区分。
+- 25.12 官方 luci 源也有 `luci-app-adguardhome`。SDK 里会先卸掉官方的同名包，ImageBuilder 安装时固定用本地包的版本，确保装的是本仓库的版本。
 
 ## 升级容器
 
